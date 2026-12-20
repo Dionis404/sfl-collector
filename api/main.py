@@ -306,19 +306,54 @@ async def chapter_items_stats(
 ):
     """Сколько игроков владеет предметами главы — по ночному дампу (все активные и топ)."""
     pool = await db.get_pool()
-    day = dump_date or await pool.fetchval("SELECT max(dump_date) FROM chapter_item_stats_daily")
+    day = dump_date or await pool.fetchval(
+        "SELECT max(dump_date) FROM chapter_item_stats_daily WHERE source IN ('mutant', 'megastore')"
+    )
     if day is None:
         return {"date": None, "chapter": None, "rows": []}
     data = rows(await pool.fetch(
         """
         SELECT chapter, item, item_type, source, kind, tier, holders, total, top_holders, top_total
         FROM chapter_item_stats_daily
-        WHERE dump_date = $1 AND ($2::text IS NULL OR source = $2)
+        WHERE dump_date = $1 AND source IN ('mutant', 'megastore') AND ($2::text IS NULL OR source = $2)
         ORDER BY source DESC, kind NULLS LAST, tier NULLS LAST, item
         """,
         day, source,
     ))
     return {"date": day, "chapter": data[0]["chapter"] if data else None, "rows": data}
+
+
+@app.get("/sfl/chapter/tracked-items")
+async def chapter_tracked_items():
+    """Aggregated holdings of the current chapter's configured watchlist."""
+    chapter = game_data.chapter_at()
+    name = chapter["name"] if chapter else None
+    watch = game_data.chapter_watchlist(name) if name else []
+    empty = {"date": None, "chapter": name, "rows": []}
+    if not watch:
+        return empty
+
+    pool = await db.get_pool()
+    day = await pool.fetchval(
+        "SELECT max(dump_date) FROM chapter_item_stats_daily WHERE chapter = $1", name
+    )
+    if day is None:
+        return empty
+    snapshot = await pool.fetch(
+        """
+        SELECT item, item_type, holders, total
+        FROM chapter_item_stats_daily
+        WHERE chapter = $1 AND dump_date = $2
+        """,
+        name, day,
+    )
+    by_item = {(row["item"], row["item_type"]): row for row in snapshot}
+    data = []
+    for item in watch:
+        row = by_item.get((item["name"], item["type"]))
+        if row is not None:
+            data.append({**dict(row), "chapter": name, "origin": item.get("origin")})
+    return {"date": day if data else None, "chapter": name, "rows": data}
 
 
 # --- Топ лидерборда: опыт, уровень, возвышение, отслеживаемые предметы ---

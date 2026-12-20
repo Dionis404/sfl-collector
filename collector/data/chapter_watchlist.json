@@ -1,0 +1,44 @@
+{
+  "Cave Dwellers": [
+    {
+      "name": "Beetle Sheep",
+      "type": "collectible",
+      "origin": "Мутант"
+    },
+    {
+      "name": "Betta",
+      "type": "collectible",
+      "origin": "Рыба-мутант"
+    },
+    {
+      "name": "Cyclops Bloom",
+      "type": "collectible",
+      "origin": "Мутант"
+    },
+    {
+      "name": "Ladybug Cow",
+      "type": "collectible",
+      "origin": "Мутант"
+    },
+    {
+      "name": "Macropinna",
+      "type": "collectible",
+      "origin": "Рыба-мутант"
+    },
+    {
+      "name": "Manatee",
+      "type": "collectible",
+      "origin": "Рыба-мутант"
+    },
+    {
+      "name": "Mushroom Chicken",
+      "type": "collectible",
+      "origin": "Мутант"
+    },
+    {
+      "name": "Fish Trap",
+      "type": "wearable",
+      "origin": "Luxury Chest"
+    }
+  ]
+}

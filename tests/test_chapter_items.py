@@ -44,3 +44,35 @@ def test_top_profile_level_and_watched():
 
     p0 = top_profile({"bumpkin": {"experience": 2155}}, None, [])
     assert (p0["ascension"], p0["level"], p0["rank"], p0["watched_items"]) == (0, 7, None, {})
+
+
+def test_shipped_watchlist_tracks_cave_dwellers_mutants_and_fish_trap():
+    chapter = game_data.chapter_by_name("Cave Dwellers")
+    watch = game_data.chapter_watchlist(chapter["name"])
+    assert len(watch) == 8
+    expected = {(item["name"], item["type"]) for item in chapter["mutants"]}
+    assert {(item["name"], item["type"]) for item in watch} == expected | {("Fish Trap", "wearable")}
+
+
+def test_chapter_watchlist_tracks_chest_without_adding_all_mutants_to_public_list(monkeypatch):
+    chapter = game_data.chapter_by_name("Cave Dwellers")
+    curated = [{"name": "Fish Trap", "type": "wearable", "origin": "Luxury Chest"}]
+    monkeypatch.setattr(game_data, "_load_chapter_watchlist", lambda: {chapter["name"]: curated})
+    assert game_data.chapter_watchlist(chapter["name"]) == curated
+    assert game_data.chapter_watchlist("Solar Flare") == []
+    stats = ChapterItemStats(game_data.chapter_snapshot_items(chapter))
+    stats.add_farm({"wardrobe": {"Fish Trap": 1}}, in_top=True)
+    stats.add_farm({"wardrobe": {"Fish Trap": 2}}, in_top=False)
+    stats.add_farm({"inventory": {"Fish Trap": 90}}, in_top=False)
+    rows = {r["name"]: r for r in stats.rows()}
+    assert (rows["Fish Trap"]["holders"], rows["Fish Trap"]["total"], rows["Fish Trap"]["top_total"]) == (2, 3, 1)
+    assert rows["Mushroom Chicken"]["source"] == "mutant"
+
+
+def test_watchlist_can_select_existing_mutant_without_duplicate(monkeypatch):
+    chapter = game_data.chapter_by_name("Cave Dwellers")
+    selected = {"name": "Mushroom Chicken", "type": "collectible"}
+    monkeypatch.setattr(game_data, "_load_chapter_watchlist", lambda: {chapter["name"]: [selected, selected]})
+    assert game_data.chapter_watchlist(chapter["name"]) == [selected]
+    rows = [i for i in game_data.chapter_snapshot_items(chapter) if i["name"] == selected["name"]]
+    assert len(rows) == 1 and rows[0]["source"] == "mutant"

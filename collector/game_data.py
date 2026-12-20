@@ -59,6 +59,35 @@ def chapter_items(chapter: dict) -> list[dict]:
     return items
 
 
+# Hand-curated and intentionally separate from generated game_data.json.
+WATCHLIST_FILE = DATA_FILE.with_name("chapter_watchlist.json")
+
+
+@lru_cache(maxsize=1)
+def _load_chapter_watchlist() -> dict:
+    return json.loads(WATCHLIST_FILE.read_text(encoding="utf-8"))
+
+
+def chapter_watchlist(name: str) -> list[dict]:
+    items = _load_chapter_watchlist().get(name, [])
+    unique = {}
+    for item in items:
+        key = (item["name"], item["type"])
+        if not key[0].strip() or key[1] not in {"collectible", "wearable"}:
+            raise ValueError(f"Invalid watchlist entry for {name}: {key}")
+        unique.setdefault(key, item)
+    return list(unique.values())
+
+
+def chapter_snapshot_items(chapter: dict) -> list[dict]:
+    """Collect extra watchlist items in the same dump, without double-counting."""
+    items = {(i["name"], i["type"]): i for i in chapter_items(chapter)}
+    for item in chapter_watchlist(chapter["name"]):
+        key = (item["name"], item["type"])
+        items.setdefault(key, {"name": key[0], "type": key[1], "source": "tracked", "kind": None, "tier": None})
+    return list(items.values())
+
+
 # --- Уровни ---
 
 def _const(name: str) -> float:

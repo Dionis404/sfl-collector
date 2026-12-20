@@ -5,7 +5,7 @@
 1. Статистика доставок по всем активным фермам -> delivery_stats_daily
    (монеты и Flower у каждого свои, поэтому смотрим распределение:
    кто что просит, средняя/мин/макс награда).
-2. Предметы текущей главы (мутанты + магазин Стеллы, из collector/data/game_data.json):
+2. Предметы текущей главы (мутанты, Стелла и ручной список наблюдения):
    сколько активных ферм и сколько игроков топа ими владеют -> chapter_item_stats_daily.
 3. Профили топ-N: опыт, уровень, возвышение и отслеживаемые в эту главу предметы
    (TOP_WATCH_ITEMS, напр. Grinx's Hammer в главе 16) -> top_player_profiles.
@@ -95,7 +95,7 @@ async def run(force: bool = False) -> dict:
             farmer_ids = {r["farm_id"] for r in await pool.fetch("SELECT farm_id FROM farmers")}
 
         delivery_stats = DeliveryStats()
-        item_stats = ChapterItemStats(game_data.chapter_items(chapter) if chapter else [])
+        item_stats = ChapterItemStats(game_data.chapter_snapshot_items(chapter) if chapter else [])
         top_farms: dict[int, dict] = {}
         profiles: dict[int, dict] = {}
         farm_stats: list[tuple] = []
