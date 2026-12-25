@@ -837,6 +837,7 @@ async def api_auctions(
     history: bool = False,
     limit: int = Query(20, ge=1, le=100),
     item_name: str | None = Query(None, max_length=100),
+    offset: int = Query(0, ge=0, le=2**63 - 1, description="Сколько записей истории пропустить"),
 ):
     if upcoming and history:
         raise HTTPException(400, "upcoming и history взаимоисключающие")
@@ -859,16 +860,16 @@ async def api_auctions(
             """SELECT auction_id, item_name, item_type, supply,
                       sfl_price, ingredients, start_at, end_at
                FROM auctions WHERE start_at <= now() AND item_name ILIKE $2
-               ORDER BY start_at DESC LIMIT $1""",
-            limit, pattern,
+               ORDER BY start_at DESC, auction_id ASC LIMIT $1 OFFSET $3""",
+            limit, pattern, offset,
         )
     else:
         data = await pool.fetch(
             """SELECT auction_id, item_name, item_type, supply,
                       sfl_price, ingredients, start_at, end_at
                FROM auctions WHERE start_at <= now()
-               ORDER BY start_at DESC LIMIT $1""",
-            limit,
+               ORDER BY start_at DESC, auction_id ASC LIMIT $1 OFFSET $2""",
+            limit, offset,
         )
 
     return [

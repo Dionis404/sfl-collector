@@ -10,6 +10,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
+import httpx
 import pytest
 
 from collector import config, db, migrate, sfl_api
@@ -78,6 +79,37 @@ async def pool(monkeypatch):
     p = await db.get_pool()
     yield p
     await db.close_pool()
+
+
+async def test_auction_history_pagination(pool):
+    from api.main import app
+
+    await pool.execute(
+        """INSERT INTO auctions (auction_id, item_name, start_at)
+           SELECT 'auction-' || lpad(n::text, 3, '0'),
+                  CASE WHEN n <= 102 THEN 'Pumpkin Hat' ELSE 'Other' END,
+                  now() - interval '1 day'
+           FROM generate_series(1, 103) AS auction(n)"""
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        params = {"history": "true", "limit": 100}
+        first = await client.get("/api/auctions", params=params)
+        second = await client.get("/api/auctions", params={**params, "offset": 100})
+        assert first.status_code == second.status_code == 200
+        assert [row["auction_id"] for row in first.json()] == [
+            f"auction-{n:03d}" for n in range(1, 101)
+        ]
+        assert [row["auction_id"] for row in second.json()] == ["auction-101", "auction-102", "auction-103"]
+
+        filtered = await client.get(
+            "/api/auctions", params={**params, "offset": 100, "item_name": "pumpkin hat"}
+        )
+        assert filtered.status_code == 200
+        assert [row["auction_id"] for row in filtered.json()] == ["auction-101", "auction-102"]
+        end = await client.get("/api/auctions", params={**params, "offset": 103})
+        assert end.status_code == 200 and end.json() == []
+        invalid = await client.get("/api/auctions", params={**params, "offset": -1})
+        assert invalid.status_code == 422
 
 
 async def test_full_flow(pool, monkeypatch):
