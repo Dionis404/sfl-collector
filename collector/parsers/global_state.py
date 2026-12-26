@@ -9,7 +9,7 @@
 import json
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 ANIMAL_BOUNTIES = {"Chicken", "Cow", "Sheep"}
 
@@ -22,6 +22,78 @@ def ms_to_dt(ms) -> datetime | None:
 
 def _key(obj) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
+def extract_calendar(farms: Iterable[dict]) -> tuple[list[dict], int, int] | None:
+    """Расписание, число совпавших и число ферм с корректным calendar.dates."""
+    schedules: Counter[tuple[str, ...]] = Counter()
+    for farm in farms:
+        calendar = farm.get("calendar")
+        if not isinstance(calendar, dict):
+            continue
+        dates = calendar.get("dates")
+        if not isinstance(dates, list) or not all(
+            isinstance(event, dict)
+            and isinstance(event.get("name"), str)
+            and isinstance(event.get("date"), str)
+            for event in dates
+        ):
+            continue
+        schedules[tuple(sorted(_key(event) for event in dates))] += 1
+
+    if not schedules:
+        return None
+
+    schedule, votes = schedules.most_common(1)[0]
+    events = sorted((json.loads(event) for event in schedule), key=lambda event: event["date"])
+    return events, votes, schedules.total()
+
+
+def extract_floating_island(farms: Iterable[dict], now: datetime) -> dict | None:
+    """Расписание Love Island и магазин текущего дня UTC."""
+    midnight = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = int(midnight.timestamp() * 1000)
+    tomorrow = int((midnight + timedelta(days=1)).timestamp() * 1000)
+    schedules = Counter()
+    shops = Counter()
+    for farm in farms:
+        island = farm.get("floatingIsland")
+        if not isinstance(island, dict) or not isinstance(island.get("schedule"), list):
+            continue
+        windows = set()
+        for window in island["schedule"]:
+            if not isinstance(window, dict):
+                continue
+            start, end = window.get("startAt"), window.get("endAt")
+            if type(start) is int and type(end) is int and 0 < start < end and end > day_start:
+                windows.add((start, end))
+        if not windows:
+            continue
+        schedules[tuple(sorted(windows))] += 1
+
+        # У витрины нет своей даты. Окно текущего дня привязывает её к ротации.
+        shop = island.get("shop")
+        if isinstance(shop, dict) and any(day_start <= start < tomorrow for start, _ in windows):
+            shops[_key(shop)] += 1
+
+    if not schedules:
+        return None
+
+    windows, schedule_votes = schedules.most_common(1)[0]
+    shop_key, shop_votes = shops.most_common(1)[0] if shops else (None, 0)
+    shop = json.loads(shop_key) if shop_key is not None else None
+    if shop is not None:
+        # Игра добавляет постоянный товар из FLOATING_ISLAND_SHOP_ITEMS к ротации.
+        shop.setdefault("Pet Egg", {
+            "name": "Pet Egg", "type": "collectible", "cost": {"items": {"Love Charm": 10000}},
+        })
+    return {
+        "schedule": [{"startAt": start, "endAt": end} for start, end in windows],
+        "shop": shop,
+        "schedule_votes": schedule_votes,
+        "shop_votes": shop_votes,
+        "farms_seen": schedules.total(),
+    }
 
 
 # --- Торговец ---

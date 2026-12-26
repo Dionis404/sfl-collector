@@ -112,6 +112,101 @@ async def test_auction_history_pagination(pool):
         assert invalid.status_code == 422
 
 
+async def test_top_farms_saves_calendar_snapshot(pool, monkeypatch):
+    event = {"name": "doubleDelivery", "date": "2026-12-24"}
+    get_farms = sfl_api.get_farms
+
+    async def get_farms_with_calendar(ids):
+        farms = await get_farms(ids)
+        return {
+            farm_id: {**farm, "calendar": {"dates": [event]}} if farm_id in (10, 20) else farm
+            for farm_id, farm in farms.items()
+        }
+
+    monkeypatch.setattr(sfl_api, "get_farms", get_farms_with_calendar)
+    await tickets_leaderboard.run()
+
+    stats = await top_farms.run()
+
+    assert stats["calendar_events"] == 1
+    row = await pool.fetchrow("SELECT events, votes, farms_seen FROM calendar_event_snapshots")
+    assert dict(row) == {"events": [event], "votes": 2, "farms_seen": 2}
+
+
+async def test_top_farms_saves_current_faction_week_and_uses_configured_sources(pool, monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+
+    week = "2026-12-21"
+    kitchen = [{"item": "Radish", "amount": 8}]
+    pet = [{"food": "Popcorn", "quantity": 6}]
+    progress = {"totalXP": 123.5, "goalXP": 200, "goalReached": False}
+    faction = {
+        "kitchen": {"week": week, "requests": kitchen},
+        "pet": {"week": week, "requests": pet},
+        "history": {week: {"collectivePet": progress}},
+    }
+    calls = []
+
+    async def get_farms(ids):
+        calls.append(ids)
+        if ids == [555]:
+            return {555: {"faction": {**faction, "name": "nightshades"}}}
+        return {farm_id: {**FARMS[farm_id], "faction": {**faction, "name": "goblins"}} for farm_id in ids}
+
+    monkeypatch.setattr(top_farms, "datetime", FixedClock)
+    monkeypatch.setattr(config, "FACTION_SOURCE_FARM_IDS", [555, 10])
+    monkeypatch.setattr(sfl_api, "get_farms", get_farms)
+    await tickets_leaderboard.run()
+
+    stats = await top_farms.run()
+
+    assert calls == [[10, 20, 30], [555]]
+    assert stats["faction_snapshots"] == 2
+    rows = await pool.fetch(
+        """SELECT week_start, faction, kitchen_requests, pet_requests, collective_pet, farms_seen
+           FROM faction_week_snapshots ORDER BY faction"""
+    )
+    assert [row["faction"] for row in rows] == ["goblins", "nightshades"]
+    assert [row["farms_seen"] for row in rows] == [3, 1]
+    for row in rows:
+        assert row["week_start"].isoformat() == week
+        assert row["kitchen_requests"] == kitchen
+        assert row["pet_requests"] == pet
+        assert row["collective_pet"] == progress
+
+
+async def test_top_farms_saves_floating_island_snapshot(pool, monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 18, tzinfo=timezone.utc)
+
+    schedule = [{"startAt": 1798039200000, "endAt": 1798041000000}]
+    item = {"name": "Flower Coin", "type": "collectible", "cost": {"items": {"Love Charm": 1500}}}
+
+    async def get_farms(ids):
+        return {
+            farm_id: {**FARMS[farm_id], "floatingIsland": {"schedule": schedule, "shop": {"Flower Coin": item}}}
+            for farm_id in ids
+        }
+
+    monkeypatch.setattr(top_farms, "datetime", FixedClock)
+    monkeypatch.setattr(sfl_api, "get_farms", get_farms)
+    await tickets_leaderboard.run()
+
+    stats = await top_farms.run()
+
+    assert stats["floating_island_windows"] == 1
+    row = await pool.fetchrow("SELECT * FROM floating_island_snapshots")
+    assert row["taken_at"] == FixedClock.now()
+    assert row["schedule"] == schedule
+    assert row["shop"]["Flower Coin"] == item
+    assert row["schedule_votes"] == row["shop_votes"] == row["farms_seen"] == 3
+
+
 async def test_full_flow(pool, monkeypatch):
     # --- лидерборд + отслеживаемый фермер вне топа ---
     await pool.execute("INSERT INTO farmers (farm_id, tickets_tracked) VALUES (555, true)")

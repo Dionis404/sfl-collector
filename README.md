@@ -15,6 +15,9 @@
 | Задания недели | `farm.choreBoard.chores` по топ-100 | раз в час | `weekly_chores` |
 | Баунти-борд (животные / Поппи) | `farm.bounties.requests` по топ-100 | раз в час | `bounty_requests` |
 | Доставки за билеты (общая очередь) | консенсус `farm.delivery.orders` по топ-100 | раз в час | `ticket_delivery_consensus` |
+| Календарь событий | самый частый набор `farm.calendar.dates` по топ-100 | раз в час | `calendar_event_snapshots` |
+| Love Island: окна открытия и витрина с ценами | `farm.floatingIsland.schedule` и `farm.floatingIsland.shop` по топ-100 | раз в час | `floating_island_snapshots` |
+| Фракции: неделя, заказы кухни и питомца, общий XP и цель питомца | `farm.faction` по топ-100, при необходимости — фермы из `FACTION_SOURCE_FARM_IDS` | раз в час | `faction_week_snapshots` |
 | Доставки за монеты и Flower (статистика) | ночной дамп, все активные фермы | раз в сутки | `delivery_stats_daily` |
 | У кого из топа есть предмет | аукционы, ручной запрос, ночной дамп | по событию | `item_checks`, `item_check_owners` |
 | Мутанты главы и магазин Стеллы: сколько игроков владеет | ночной дамп (все активные + топ) | раз в сутки | `chapter_item_stats_daily` |
@@ -138,6 +141,9 @@ python scripts/sync_game_data.py          # скачать с GitHub sunflower-l
 |---|---|---|
 | GET | `/health` | проверка живости и доступа к БД |
 | GET | `/sfl/status` | последний запуск каждого сборщика (для «обновлено N минут назад») |
+| GET | `/sfl/calendar/current` | события с начала текущего дня UTC и позже, `id`, `starts_at` и время снимка |
+| GET | `/sfl/love-island/current` | текущие и ближайшие окна острова и дневная витрина `shop` с ценами |
+| GET | `/sfl/factions/pet-boosts` | бонусы фракционного питомца +50% XP на текущую и следующую недели |
 | GET | `/sfl/merchant/current` | текущий визит торговца: предложения, `opens_at`, `closes_at`, `next_opens_at` |
 | GET | `/sfl/merchant/history?limit=20` | прошлые визиты |
 | GET | `/sfl/chores/current` | задания текущей недели |
@@ -159,6 +165,11 @@ python scripts/sync_game_data.py          # скачать с GitHub sunflower-l
 | GET | `/sfl/top/watched/{item}` | кто из топа владеет отслеживаемым предметом (напр. `Grinx's Hammer`) |
 | POST | `/admin/item-checks` | поставить ручную проверку в очередь (заголовок `X-Admin-Token`) |
 | GET | `/admin/item-checks/{id}` | статус ручной проверки и владельцы (заголовок `X-Admin-Token`) |
+
+Для уведомлений бот хранит уже отправленные `id`. У витрины Love Island один ID на день UTC.
+У бонуса фракции ID сохраняется при переходе из `scheduled` в `active`.
+Для объявления именно о достижении восьмой недели серии используйте `milestone=true`.
+Бонус начинается со следующего понедельника UTC и в игре применяется к игрокам, выполнившим условия участия.
 
 Пример тела `POST /admin/item-checks`:
 ```json

@@ -1,19 +1,20 @@
 """
 Быстрый цикл: топ-N ферм лидерборда одним массовым запросом (getFarms),
-из них — торговец в пещере, задания недели, баунти-борд и консенсус по
-билетным доставкам.
+из них — торговец в пещере, задания недели, баунти-борд, календарь
+событий, Love Island, данные фракций и консенсус по билетным доставкам.
 
 Почему топ лидерборда: эти игроки заходят каждый день, у них актуальное
 состояние. 100 ферм = 1–4 запроса (лимит ответа 5.5 МБ, остаток дозапрашиваем).
 """
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
+import httpx
 
 from collector import config, db, sfl_api
-from collector.parsers import deliveries, global_state
+from collector.parsers import deliveries, factions, global_state
 from collector.runs import latest_top, tracked_run
 
 log = logging.getLogger(__name__)
@@ -108,10 +109,29 @@ async def run() -> dict:
         chores = global_state.extract_chores(farm_list)
         bounties = global_state.extract_bounties(farm_list)
         consensus = deliveries.ticket_consensus(farm_list)
+        calendar = global_state.extract_calendar(farm_list)
 
         # все строки одного запуска получают одинаковый last_seen —
         # «текущие» данные = строки с максимальным last_seen
         now = datetime.now(timezone.utc)
+        floating_island = global_state.extract_floating_island(farm_list, now)
+        week_start = now.date() - timedelta(days=now.weekday())
+        faction_snapshots = factions.extract_faction_snapshots(farm_list, week_start)
+        complete_factions = {
+            row.faction for row in faction_snapshots
+            if row.kitchen_requests is not None and row.pet_requests is not None and row.collective_pet is not None
+        }
+        source_ids = sorted(set(config.FACTION_SOURCE_FARM_IDS) - farms.keys())
+        if source_ids and complete_factions != factions.FACTION_NAMES:
+            try:
+                source_farms = await sfl_api.get_farms(source_ids)
+            except httpx.HTTPError:
+                log.exception("Не удалось получить резервные фермы для сбора данных фракций")
+            else:
+                faction_snapshots = factions.extract_faction_snapshots(
+                    (farms | source_farms).values(), week_start,
+                )
+
         async with pool.acquire() as con, con.transaction():
             if merchant:
                 await save_merchant(con, merchant, now)
@@ -122,6 +142,36 @@ async def run() -> dict:
                 await save_bounty_board(con, bounties, now)
             if consensus:
                 await save_ticket_consensus(con, consensus, now)
+            if calendar is not None:
+                events, votes, farms_seen = calendar
+                await con.execute(
+                    """INSERT INTO calendar_event_snapshots (taken_at, events, votes, farms_seen)
+                       VALUES ($1, $2, $3, $4)""",
+                    now, events, votes, farms_seen,
+                )
+                stats.update(calendar_events=len(events), calendar_votes=votes, calendar_farms=farms_seen)
+            if floating_island is not None:
+                await con.execute(
+                    """INSERT INTO floating_island_snapshots
+                           (taken_at, schedule, shop, schedule_votes, shop_votes, farms_seen)
+                       VALUES ($1, $2, $3, $4, $5, $6)""",
+                    now, floating_island["schedule"], floating_island["shop"], floating_island["schedule_votes"],
+                    floating_island["shop_votes"], floating_island["farms_seen"],
+                )
+                stats["floating_island_windows"] = len(floating_island["schedule"])
+            if faction_snapshots:
+                await con.executemany(
+                    """INSERT INTO faction_week_snapshots
+                           (week_start, faction, taken_at, kitchen_requests, pet_requests,
+                            collective_pet, previous_collective_pet, farms_seen)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
+                    [
+                        (week_start, row.faction, now, row.kitchen_requests, row.pet_requests,
+                         row.collective_pet, row.previous_collective_pet, row.farms_seen)
+                        for row in faction_snapshots
+                    ],
+                )
+                stats["faction_snapshots"] = len(faction_snapshots)
 
         stats.update(
             merchant_visit=merchant["visit_index"] if merchant else None,

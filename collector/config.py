@@ -51,6 +51,9 @@ TOP_FARMS_N = int(os.environ.get("TOP_FARMS_N", "100"))
 MERCHANT_SOURCE_FARM_IDS = [
     int(x) for x in os.environ.get("MERCHANT_SOURCE_FARM_IDS", "62559,1").split(",") if x.strip()
 ]
+FACTION_SOURCE_FARM_IDS = [
+    int(x) for x in os.environ.get("FACTION_SOURCE_FARM_IDS", "").split(",") if x.strip()
+]
 
 # --- Проверки предметов у топа ---
 ITEM_CHECKS_ENABLED = _bool("ITEM_CHECKS_ENABLED", True)

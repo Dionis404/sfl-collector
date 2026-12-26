@@ -21,6 +21,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
+from api import notifications
 from collector import config, db, game_data
 
 
@@ -32,6 +33,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="sfl-collector API", version="0.4.0", lifespan=lifespan)
+app.include_router(notifications.router)
 
 
 def rows(records) -> list[dict]:

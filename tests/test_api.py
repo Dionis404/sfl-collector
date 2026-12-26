@@ -109,6 +109,70 @@ async def test_current_data(client):
     assert (await client.get("/health")).json() == {"ok": True}
 
 
+async def test_notification_routes(client, monkeypatch):
+    from api import notifications
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+
+    now = FixedClock.now()
+    monkeypatch.setattr(notifications, "datetime", FixedClock)
+    assert (await client.get("/sfl/calendar/current")).status_code == 404
+    assert (await client.get("/sfl/love-island/current")).status_code == 404
+    assert (await client.get("/sfl/factions/pet-boosts")).json()["boosts"] == []
+
+    await client.pool.execute(
+        "INSERT INTO calendar_event_snapshots VALUES ($1, $2, 1, 1)", now, [
+            {"name": "fullMoon", "date": "2026-12-22"},
+            {"name": "doubleDelivery", "date": "2026-12-23"},
+            {"name": "calendar", "date": "2026-12-24T05:30:00+05:00", "title": "Festival"},
+        ],
+    )
+    calendar = (await client.get("/sfl/calendar/current")).json()["events"]
+    assert [event["name"] for event in calendar] == ["doubleDelivery", "calendar"]
+    assert datetime.fromisoformat(calendar[1]["starts_at"]) == datetime(2026, 12, 24, 0, 30, tzinfo=timezone.utc)
+    assert calendar[1]["id"].endswith(":calendar:Festival")
+
+    schedule = [
+        {"startAt": int((now + timedelta(minutes=offset)).timestamp() * 1000),
+         "endAt": int((now + timedelta(minutes=offset + 30)).timestamp() * 1000)}
+        for offset in (-60, -10, 60)
+    ]
+    await client.pool.execute(
+        """INSERT INTO floating_island_snapshots VALUES
+           ($1, $3, '{"Pet Egg":{"name":"Pet Egg"}}', 1, 1, 1),
+           ($2, $3, NULL, 1, 0, 1)""",
+        now - timedelta(hours=1), now, schedule,
+    )
+    island = (await client.get("/sfl/love-island/current")).json()
+    assert len(island["windows"]) == 2
+    assert island["windows"][0]["id"] == f"love-island:opening:{schedule[1]['startAt']}"
+    assert island["shop"]["id"] == "love-island:shop:2026-12-23"
+    assert island["shop"]["items"] == [{"name": "Pet Egg"}]
+
+    week = date(2026, 12, 21)
+    await client.pool.executemany(
+        """INSERT INTO faction_week_snapshots
+           (week_start, faction, taken_at, collective_pet, previous_collective_pet, farms_seen)
+           VALUES ($1, $2, $3, $4, $5, 1)""",
+        [
+            (week, "bumpkins", now, {"streak": 8, "goalReached": True}, None),
+            (week, "goblins", now, {"streak": 9, "goalReached": False}, {"streak": 8}),
+            (week, "sunflorians", now, {"streak": 7, "goalReached": True}, None),
+            (week - timedelta(weeks=1), "nightshades", now - timedelta(days=3),
+             {"streak": 9, "goalReached": True}, None),
+        ],
+    )
+    boosts = (await client.get("/sfl/factions/pet-boosts")).json()["boosts"]
+    assert [(b["faction"], b["state"], b["milestone"]) for b in boosts] == [
+        ("goblins", "active", True), ("nightshades", "active", False), ("bumpkins", "scheduled", True),
+    ]
+    assert boosts[-1]["id"] == "faction-pet-xp50:bumpkins:2026-12-28"
+    assert boosts[-1]["xp_bonus_percent"] == 50
+
+
 async def test_items_and_auction(client):
     latest = (await client.get("/sfl/items/Pumpkin Hat/owners")).json()
     assert len(latest) == 1 and latest[0]["trigger"] == "auction_plus_24h"
