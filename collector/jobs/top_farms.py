@@ -114,6 +114,7 @@ async def run() -> dict:
         # все строки одного запуска получают одинаковый last_seen —
         # «текущие» данные = строки с максимальным last_seen
         now = datetime.now(timezone.utc)
+        weather = global_state.extract_weather_forecast(farm_list, now)
         floating_island = global_state.extract_floating_island(farm_list, now)
         week_start = now.date() - timedelta(days=now.weekday())
         faction_snapshots = factions.extract_faction_snapshots(farm_list, week_start)
@@ -150,6 +151,14 @@ async def run() -> dict:
                     now, events, votes, farms_seen,
                 )
                 stats.update(calendar_events=len(events), calendar_votes=votes, calendar_farms=farms_seen)
+            if weather is not None:
+                forecast, votes, farms_seen = weather
+                await con.execute(
+                    """INSERT INTO weather_forecast_snapshots (taken_at, forecast, votes, farms_seen)
+                       VALUES ($1, $2, $3, $4)""",
+                    now, forecast, votes, farms_seen,
+                )
+                stats.update(weather_forecast_events=len(forecast), weather_forecast_votes=votes)
             if floating_island is not None:
                 await con.execute(
                     """INSERT INTO floating_island_snapshots

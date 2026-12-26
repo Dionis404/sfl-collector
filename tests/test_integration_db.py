@@ -114,12 +114,18 @@ async def test_auction_history_pagination(pool):
 
 async def test_top_farms_saves_calendar_snapshot(pool, monkeypatch):
     event = {"name": "doubleDelivery", "date": "2026-12-24"}
+    start = datetime.now(timezone.utc)
+    forecast = [{
+        "name": "flood", "startAt": int(start.timestamp() * 1000),
+        "endAt": int((start + timedelta(days=1)).timestamp() * 1000),
+    }]
     get_farms = sfl_api.get_farms
 
     async def get_farms_with_calendar(ids):
         farms = await get_farms(ids)
         return {
-            farm_id: {**farm, "calendar": {"dates": [event]}} if farm_id in (10, 20) else farm
+            farm_id: {**farm, "calendar": {"dates": [event]}, "weather": {"forecast": forecast}}
+            if farm_id in (10, 20) else farm
             for farm_id, farm in farms.items()
         }
 
@@ -131,6 +137,8 @@ async def test_top_farms_saves_calendar_snapshot(pool, monkeypatch):
     assert stats["calendar_events"] == 1
     row = await pool.fetchrow("SELECT events, votes, farms_seen FROM calendar_event_snapshots")
     assert dict(row) == {"events": [event], "votes": 2, "farms_seen": 2}
+    row = await pool.fetchrow("SELECT forecast, votes, farms_seen FROM weather_forecast_snapshots")
+    assert dict(row) == {"forecast": forecast, "votes": 2, "farms_seen": 2}
 
 
 async def test_top_farms_saves_current_faction_week_and_uses_configured_sources(pool, monkeypatch):

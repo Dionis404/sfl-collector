@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
 ANIMAL_BOUNTIES = {"Chicken", "Cow", "Sheep"}
+MAX_TIMESTAMP_MS = 253402300799000  # 9999-12-31 23:59:59 UTC
 
 
 def ms_to_dt(ms) -> datetime | None:
@@ -47,6 +48,33 @@ def extract_calendar(farms: Iterable[dict]) -> tuple[list[dict], int, int] | Non
     schedule, votes = schedules.most_common(1)[0]
     events = sorted((json.loads(event) for event in schedule), key=lambda event: event["date"])
     return events, votes, schedules.total()
+
+
+def extract_weather_forecast(farms: Iterable[dict], now: datetime) -> tuple[list[dict], int, int] | None:
+    """Консенсус прогнозов с текущими или будущими окнами."""
+    forecasts = Counter()
+    now_ms = int(now.timestamp() * 1000)
+    for farm in farms:
+        weather = farm.get("weather")
+        forecast = weather.get("forecast") if isinstance(weather, dict) else None
+        if not isinstance(forecast, list):
+            continue
+        windows = set()
+        for event in forecast:
+            if not isinstance(event, dict):
+                continue
+            name, start, end = event.get("name"), event.get("startAt"), event.get("endAt")
+            if isinstance(name, str) and name and type(start) is int and type(end) is int:
+                if 0 < start < end <= MAX_TIMESTAMP_MS and end > now_ms:
+                    windows.add((start, end, name))
+        if windows:
+            forecasts[tuple(sorted(windows))] += 1
+
+    if not forecasts:
+        return None
+
+    windows, votes = forecasts.most_common(1)[0]
+    return [{"name": name, "startAt": start, "endAt": end} for start, end, name in windows], votes, forecasts.total()
 
 
 def extract_floating_island(farms: Iterable[dict], now: datetime) -> dict | None:

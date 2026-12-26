@@ -135,6 +135,24 @@ async def test_notification_routes(client, monkeypatch):
     assert datetime.fromisoformat(calendar[1]["starts_at"]) == datetime(2026, 12, 24, 0, 30, tzinfo=timezone.utc)
     assert calendar[1]["id"].endswith(":calendar:Festival")
 
+    await client.pool.execute(
+        "INSERT INTO weather_forecast_snapshots VALUES ($1, $2, 1, 1)",
+        now - timedelta(minutes=10), [
+            {"name": name, "startAt": int((now + timedelta(hours=start)).timestamp() * 1000),
+             "endAt": int((now + timedelta(hours=end)).timestamp() * 1000)}
+            for name, start, end in [
+                ("flood", -36, 12), ("heavyRains", 12, 72),
+                ("insectPlague", -48, -36), ("doubleDelivery", 72, 96),
+            ]
+        ],
+    )
+    calendar = (await client.get("/sfl/calendar/current")).json()
+    assert datetime.fromisoformat(calendar["weather_taken_at"]) == now - timedelta(minutes=10)
+    weather = [event for event in calendar["events"] if event.get("weather") is True]
+    assert [(event["name"], event["state"]) for event in weather] == [("flood", "active"), ("heavyRains", "scheduled")]
+    assert datetime.fromisoformat(weather[0]["ends_at"]) == now + timedelta(hours=12)
+    assert sum(event["name"] == "doubleDelivery" for event in calendar["events"]) == 1
+
     schedule = [
         {"startAt": int((now + timedelta(minutes=offset)).timestamp() * 1000),
          "endAt": int((now + timedelta(minutes=offset + 30)).timestamp() * 1000)}

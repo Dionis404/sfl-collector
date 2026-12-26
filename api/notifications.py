@@ -8,21 +8,29 @@ from collector import db
 
 router = APIRouter(prefix="/sfl")
 MAX_XP_BOOST_STREAK = 8
+CALENDAR_SPECIAL_EVENTS = {"doubleDelivery", "fullMoon"}
 
 
 @router.get("/calendar/current")
 async def calendar_current():
-    """События с начала сегодняшнего дня UTC и позже из последнего снимка."""
+    """События календаря и действующий или предстоящий прогноз погоды."""
     pool = await db.get_pool()
     snapshot = await pool.fetchrow(
-        "SELECT taken_at, events FROM calendar_event_snapshots ORDER BY taken_at DESC LIMIT 1"
+        """
+        SELECT calendar.taken_at, calendar.events, weather.taken_at AS weather_taken_at, weather.forecast
+        FROM (VALUES (1)) anchor
+        LEFT JOIN (SELECT taken_at, events FROM calendar_event_snapshots ORDER BY taken_at DESC LIMIT 1) calendar
+            ON true
+        LEFT JOIN (SELECT taken_at, forecast FROM weather_forecast_snapshots ORDER BY taken_at DESC LIMIT 1) weather
+            ON true
+        """
     )
-    if snapshot is None:
+    if snapshot["taken_at"] is None and snapshot["weather_taken_at"] is None:
         raise HTTPException(404, "Данных календаря пока нет")
 
-    today = datetime.now(timezone.utc).date()
-    events = []
-    for event in snapshot["events"]:
+    now = datetime.now(timezone.utc)
+    events = {}
+    for event in snapshot["events"] or []:
         try:
             starts_at = datetime.fromisoformat(event["date"])
         except ValueError:
@@ -30,10 +38,33 @@ async def calendar_current():
         if starts_at.tzinfo is None:
             starts_at = starts_at.replace(tzinfo=timezone.utc)
         starts_at = starts_at.astimezone(timezone.utc)
-        if starts_at.date() >= today:
+        if starts_at.date() >= now.date():
             event_id = f"calendar:{starts_at.isoformat()}:{event['name']}:{event.get('title', '')}"
-            events.append({**event, "id": event_id, "starts_at": starts_at})
-    return {"taken_at": snapshot["taken_at"], "events": sorted(events, key=lambda event: event["starts_at"])}
+            events[event_id] = {**event, "id": event_id, "starts_at": starts_at}
+
+    now_ms = int(now.timestamp() * 1000)
+    for event in snapshot["forecast"] or []:
+        name = event["name"]
+        if name in CALENDAR_SPECIAL_EVENTS or event["endAt"] <= now_ms:
+            continue
+        starts_at = datetime.fromtimestamp(event["startAt"] / 1000, tz=timezone.utc)
+        ends_at = datetime.fromtimestamp(event["endAt"] / 1000, tz=timezone.utc)
+        event_id = f"calendar:{starts_at.isoformat()}:{name}:"
+        events[event_id] = {
+            **events.get(event_id, {}),
+            "id": event_id,
+            "name": name,
+            "date": starts_at.date(),
+            "weather": True,
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+            "state": "active" if starts_at <= now else "scheduled",
+        }
+    return {
+        "taken_at": snapshot["taken_at"] or snapshot["weather_taken_at"],
+        "weather_taken_at": snapshot["weather_taken_at"],
+        "events": sorted(events.values(), key=lambda event: event["starts_at"]),
+    }
 
 
 @router.get("/love-island/current")

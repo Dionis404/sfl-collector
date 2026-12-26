@@ -16,6 +16,7 @@
 | Баунти-борд (животные / Поппи) | `farm.bounties.requests` по топ-100 | раз в час | `bounty_requests` |
 | Доставки за билеты (общая очередь) | консенсус `farm.delivery.orders` по топ-100 | раз в час | `ticket_delivery_consensus` |
 | Календарь событий | самый частый набор `farm.calendar.dates` по топ-100 | раз в час | `calendar_event_snapshots` |
+| Прогноз погоды | самый частый прогноз `farm.weather.forecast` по топ-100 | раз в час | `weather_forecast_snapshots` |
 | Love Island: окна открытия и витрина с ценами | `farm.floatingIsland.schedule` и `farm.floatingIsland.shop` по топ-100 | раз в час | `floating_island_snapshots` |
 | Фракции: неделя, заказы кухни и питомца, общий XP и цель питомца | `farm.faction` по топ-100, при необходимости — фермы из `FACTION_SOURCE_FARM_IDS` | раз в час | `faction_week_snapshots` |
 | Доставки за монеты и Flower (статистика) | ночной дамп, все активные фермы | раз в сутки | `delivery_stats_daily` |
@@ -141,7 +142,7 @@ python scripts/sync_game_data.py          # скачать с GitHub sunflower-l
 |---|---|---|
 | GET | `/health` | проверка живости и доступа к БД |
 | GET | `/sfl/status` | последний запуск каждого сборщика (для «обновлено N минут назад») |
-| GET | `/sfl/calendar/current` | события с начала текущего дня UTC и позже, `id`, `starts_at` и время снимка |
+| GET | `/sfl/calendar/current` | события календаря, действующая и предстоящая погода с `weather: true`, `starts_at`, `ends_at` и `state` |
 | GET | `/sfl/love-island/current` | текущие и ближайшие окна острова и дневная витрина `shop` с ценами |
 | GET | `/sfl/factions/pet-boosts` | бонусы фракционного питомца +50% XP на текущую и следующую недели |
 | GET | `/sfl/merchant/current` | текущий визит торговца: предложения, `opens_at`, `closes_at`, `next_opens_at` |
