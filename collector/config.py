@@ -92,6 +92,11 @@ AUCTIONS_RESULTS_POLL_SEC = int(os.environ.get("AUCTIONS_RESULTS_POLL_SEC", "150
 FARM_REFRESH_ENABLED = _bool("FARM_REFRESH_ENABLED", True)
 FARM_REFRESH_POLL_SEC = int(os.environ.get("FARM_REFRESH_POLL_SEC", "15"))
 FARM_REFRESH_BATCH = int(os.environ.get("FARM_REFRESH_BATCH", "5"))
+# Experimental legacy target-ID batching. OFF until bot provenance support
+# and a controlled rollout are verified. No change to the shared API limiter.
+FARM_REFRESH_USE_BATCH = _bool("FARM_REFRESH_USE_BATCH", False)
+FARM_REFRESH_BATCH_SIZE = max(2, min(100, int(os.environ.get("FARM_REFRESH_BATCH_SIZE", "20"))))
+FARM_REFRESH_SINGLE_FALLBACK_MAX = max(1, min(10, int(os.environ.get("FARM_REFRESH_SINGLE_FALLBACK_MAX", "2"))))
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 

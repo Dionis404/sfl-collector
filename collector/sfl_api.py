@@ -12,6 +12,8 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import httpx
 
@@ -101,6 +103,60 @@ async def _get_farms_once(ids: list[int]) -> tuple[dict[str, dict], list[int]]:
     resp.raise_for_status()
     data = resp.json()
     return data.get("farms") or {}, [int(x) for x in data.get("skipped") or []]
+
+
+@dataclass(frozen=True)
+class FarmBatchObservation:
+    # Observation time is ours (response received), NOT SFL game-save updatedAt.
+    observed_at: datetime
+    farms: dict[int, dict]
+    skipped: frozenset[int]
+    unresolved: frozenset[int]
+
+
+async def observe_farms_batch(ids: list[int]) -> FarmBatchObservation:
+    """ONE deprecated targeted lookup through the shared limiter.
+
+    Unlike get_farms (top-farms analytics), this preserves observation
+    provenance and does not recursively fetch, infer absence or silently
+    fallback. Missing/skipped IDs are unresolved, never 404 evidence.
+    The queue owns the bounded fallback and requeue policy.
+    """
+    if not ids or len(ids) > 100 or any(type(i) is not int or i <= 0 for i in ids) or len(ids) != len(set(ids)):
+        raise ValueError("batch requires 1..100 distinct positive farm ids")
+    wanted = set(ids)
+    resp = await _request("POST", "/community/getFarms", json={"ids": ids})
+    resp.raise_for_status()
+    observed = datetime.now(timezone.utc)
+    payload = resp.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("farms"), dict):
+        raise ValueError("invalid legacy batch response")
+    raw_skipped = payload.get("skipped", [])
+    if not isinstance(raw_skipped, list):
+        raise ValueError("invalid legacy skipped list")
+
+    def wanted_id(value):
+        if type(value) is int:
+            return value if value in wanted else None
+        if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdigit():
+            candidate = int(value)
+            return candidate if candidate in wanted else None
+        return None
+
+    skipped = frozenset(fid for x in raw_skipped if (fid := wanted_id(x)) is not None)
+    farms: dict[int, dict] = {}
+    for key, farm in payload["farms"].items():
+        fid = wanted_id(key)
+        # Contradictory skipped/result, malformed or unsolicited records
+        # are not safe to commit as a newly observed farm.
+        if fid is not None and fid not in skipped and isinstance(farm, dict) and farm:
+            farms[fid] = {"id": fid, "farm": farm, "_collector": {
+                "source": "community_batch", "observedAt": observed.isoformat(),
+            }}
+    return FarmBatchObservation(
+        observed_at=observed, farms=farms, skipped=skipped,
+        unresolved=frozenset(wanted - farms.keys()),
+    )
 
 
 async def get_farms(ids: list[int], *, fallback_single: bool = True) -> dict[int, dict]:
