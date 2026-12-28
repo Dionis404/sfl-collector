@@ -755,7 +755,7 @@ async def get_farm(farm_id: FarmId):
     if row is None or row["data"] is None:
         if _farm_known_missing(farm_id):
             return None
-        if not await _enqueue_farm(pool, farm_id):
+        if not await _enqueue_farm(pool, farm_id,priority=2):
             return None
         # Первое обращение: ждём worker несколько секунд, отдадим сразу, если успеет.
         deadline = time.monotonic() + FARM_WAIT_SEC
@@ -800,7 +800,7 @@ async def get_farms(ids: str):
         row = by_id.get(fid)
         if row is None or row["data"] is None:
             if not _farm_known_missing(fid):
-                await _enqueue_farm(pool, fid)
+                await _enqueue_farm(pool, fid,priority=2)
             result[str(fid)] = None
             continue
         if _farm_is_stale(row["updated_at"]):
@@ -823,8 +823,8 @@ async def force_refresh_farm(farm_id: FarmId):
             return {"status": "fresh"}
     if _farm_known_missing(farm_id):
         return {"status": "skipped"}
-    if not await _enqueue_farm(pool, farm_id,priority=1):
-        return {"status":"limited"}
+    if not await _enqueue_farm(pool, farm_id,priority=2):
+        raise HTTPException(429,"Очередь обновления заполнена",headers={"Retry-After":"30"})
     return {"status": "refreshing"}
 
 

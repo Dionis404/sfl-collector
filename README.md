@@ -312,13 +312,17 @@ has been measured with a small authorized pilot.
 
 Queue: unique farm ID, stable enqueue age, priorities (urgent 2, normal 1,
 idle 0), 5-minute recoverable leases, guarded commits, retry backoff. Age
-promotion after two minutes prevents starvation. One worker drains ready
+promotion after two minutes prevents starvation. Explicit website refreshes
+and first-time lookups share priority 2 with urgent notifications. Global
+request order is farms (site/bot) → marketplace prices → other background
+jobs, with aging to avoid starvation of the latter. One worker drains ready
 batches without a second 15-second sleep; coalesces small groups up to 10
 seconds urgent/25 seconds normal. Starts at 20 IDs, grows cautiously up to 40,
 shrinks on partial responses, re-batches skipped IDs, and eventually verifies
 unresolved IDs with a bounded individual GET. API outages never trigger a
 100–500-call background fallback. Official 429 Retry-After is respected across
-both processes. All calls still use the same documented limit.
+both processes; cross-process waiting tickets expire after 30 seconds if the
+requester dies. All calls still use the same documented limit.
 
 Bot: 100 due subscribers per pass, bounded concurrency 3, 50 new admissions
 per pass, queue cap 400, stable projected timer cache, 2-minute urgent checks,

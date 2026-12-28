@@ -31,12 +31,15 @@ async def periodic(name: str, interval: float, func, *, initial_delay: float = 0
     if initial_delay:
         await asyncio.sleep(initial_delay)
     while True:
+        token=sfl_api.API_PRIORITY.set(1 if name=="marketplace" else 0)
         try:
             await func()
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("Цикл %s упал, следующая попытка через %.0f с", name, interval)
+        finally:
+            sfl_api.API_PRIORITY.reset(token)
         await asyncio.sleep(interval)
 
 
@@ -46,11 +49,11 @@ async def refresh_loop():
     await asyncio.sleep(15)
     while True:
         try:
-            token=sfl_api.API_URGENT.set(config.FARM_REFRESH_SCALED)
+            token=sfl_api.API_PRIORITY.set(2)
             try:
                 result=await (scaled_refresh.run() if config.FARM_REFRESH_SCALED else farm_refresh.run())
             finally:
-                sfl_api.API_URGENT.reset(token)
+                sfl_api.API_PRIORITY.reset(token)
         except asyncio.CancelledError:
             raise
         except Exception:

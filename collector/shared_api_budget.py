@@ -9,6 +9,7 @@ from email.utils import parsedate_to_datetime
 import logging
 import math
 import time
+import uuid
 
 log=logging.getLogger(__name__)
 LOCK=0x60B13
@@ -43,22 +44,50 @@ class Attempt:
 
 
 @asynccontextmanager
-async def budget(pool,service,operation,*,interval=MIN_INTERVAL):
-    """Serialize real calls across processes, not just within a Python worker.
-    If the shared table/lock is unavailable, fail closed (no upstream request).
+async def budget(pool,service,operation,*,interval=MIN_INTERVAL,priority=0):
+    """Serialize real calls across processes with three priority lanes.
+    2: interactive/notification farm; 1: prices; 0: everything else.
+    Aged tickets promote above new work so background never starves.
     """
     interval=max(MIN_INTERVAL,float(interval))
+    priority=max(0,min(2,int(priority)))
     before=time.monotonic()
+    ticket=uuid.uuid4().hex
     async with pool.acquire() as conn:
-        await conn.execute("SELECT pg_advisory_lock($1)",LOCK)
+        locked=False
+        await conn.execute("""
+            INSERT INTO sfl_api_waiter(ticket,priority,expires_at)
+            VALUES($1,$2,clock_timestamp()+interval '30 seconds')
+        """,ticket,priority)
+        heartbeat=time.monotonic()+10
         try:
-            await conn.execute("INSERT INTO sfl_api_budget(scope) VALUES($1) ON CONFLICT DO NOTHING",SCOPE)
-            wait=await conn.fetchval("SELECT GREATEST(0,EXTRACT(EPOCH FROM next_at-clock_timestamp())) FROM sfl_api_budget WHERE scope=$1",SCOPE)
-            if wait and float(wait)>0:
-                await asyncio.sleep(float(wait))
-            # Reserve from request start before any network call. On normal
-            # completion we advance from response time, including Retry-After.
-            await conn.execute("UPDATE sfl_api_budget SET next_at=clock_timestamp()+make_interval(secs=>$2::double precision) WHERE scope=$1",SCOPE,interval)
+            while True:
+                if time.monotonic()>=heartbeat:
+                    await conn.execute("""
+                        INSERT INTO sfl_api_waiter(ticket,priority,expires_at)
+                        VALUES($1,$2,clock_timestamp()+interval '30 seconds')
+                        ON CONFLICT(ticket) DO UPDATE SET expires_at=EXCLUDED.expires_at
+                    """,ticket,priority)
+                    heartbeat=time.monotonic()+10
+                locked=await conn.fetchval("SELECT pg_try_advisory_lock($1)",LOCK)
+                if locked:
+                    await conn.execute("DELETE FROM sfl_api_waiter WHERE expires_at<=clock_timestamp()")
+                    # Waiting for the budget does not hold the advisory lock.
+                    # Thus a late-arriving farm can overtake a news request.
+                    winner=await conn.fetchval("""
+                        SELECT ticket FROM sfl_api_waiter
+                        ORDER BY (CASE WHEN created_at<=clock_timestamp()-interval '2 minutes' THEN 3 ELSE priority END) DESC,
+                           created_at,ticket LIMIT 1
+                    """)
+                    await conn.execute("INSERT INTO sfl_api_budget(scope) VALUES($1) ON CONFLICT DO NOTHING",SCOPE)
+                    wait=await conn.fetchval("SELECT GREATEST(0,EXTRACT(EPOCH FROM next_at-clock_timestamp())) FROM sfl_api_budget WHERE scope=$1",SCOPE)
+                    if winner==ticket and (not wait or float(wait)<=0):
+                        await conn.execute("DELETE FROM sfl_api_waiter WHERE ticket=$1",ticket)
+                        await conn.execute("UPDATE sfl_api_budget SET next_at=clock_timestamp()+make_interval(secs=>$2::double precision) WHERE scope=$1",SCOPE,interval)
+                        break
+                    await conn.execute("SELECT pg_advisory_unlock($1)",LOCK)
+                    locked=False
+                await asyncio.sleep(.5)
             at=time.monotonic()
             attempt=Attempt()
             try:
@@ -67,8 +96,6 @@ async def budget(pool,service,operation,*,interval=MIN_INTERVAL):
                 elapsed=max(0,int((time.monotonic()-at)*1000))
                 waited=max(0,int((at-before)*1000))
                 await conn.execute("UPDATE sfl_api_budget SET next_at=GREATEST(next_at,clock_timestamp()+make_interval(secs=>$2::double precision)) WHERE scope=$1",SCOPE,max(interval,attempt.retry_after))
-                # Telemetry is best effort; a counter error must not turn a
-                # successful upstream response into a duplicate HTTP attempt.
                 try:
                     await conn.execute("""
                         INSERT INTO sfl_api_usage_minute(minute,service,operation,status,requests,elapsed_ms,waited_ms)
@@ -81,4 +108,8 @@ async def budget(pool,service,operation,*,interval=MIN_INTERVAL):
                 except Exception:
                     log.warning("SFL API metrics write failed",exc_info=False)
         finally:
-            await conn.execute("SELECT pg_advisory_unlock($1)",LOCK)
+            try:
+                await conn.execute("DELETE FROM sfl_api_waiter WHERE ticket=$1",ticket)
+            finally:
+                if locked:
+                    await conn.execute("SELECT pg_advisory_unlock($1)",LOCK)

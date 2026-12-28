@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS sfl_api_budget (
     scope TEXT PRIMARY KEY,
     next_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Cross-process waiting tickets expire automatically if a sender dies.
+CREATE TABLE IF NOT EXISTS sfl_api_waiter (
+    ticket TEXT PRIMARY KEY,
+    priority SMALLINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
 -- No farm IDs, API keys, bodies or URLs are retained in counters.
 CREATE TABLE IF NOT EXISTS sfl_api_usage_minute (
     minute TIMESTAMPTZ NOT NULL,

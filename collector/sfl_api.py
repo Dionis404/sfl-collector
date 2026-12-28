@@ -47,7 +47,7 @@ class RateLimiter:
 
 # A small local priority lane: every fourth urgent acquisition allows one
 # background waiter, preventing long history jobs from starving.
-API_URGENT: ContextVar[bool] = ContextVar("sfl_api_urgent",default=False)
+API_PRIORITY: ContextVar[int] = ContextVar("sfl_api_priority",default=0)
 
 
 class PriorityRateLimiter:
@@ -57,27 +57,38 @@ class PriorityRateLimiter:
         self.pending=[]
         self.active=False
         self.high_streak=0
+        self.medium_streak=0
         self.next_at=0.0
 
     def defer(self,seconds):
         self.next_at=max(self.next_at,time.monotonic()+seconds)
 
     @asynccontextmanager
-    async def slot(self,urgent):
-        ticket=(object(),urgent)
+    async def slot(self,priority):
+        ticket=(object(),int(priority))
         async with self.condition:
             self.pending.append(ticket)
             try:
                 def chosen():
                     if self.active:return False
-                    high=[t for t in self.pending if t[1]]
-                    low=[t for t in self.pending if not t[1]]
-                    winner=(low[0] if low and (not high or self.high_streak>=4) else high[0] if high else low[0])
+                    high=[t for t in self.pending if t[1]>=2]
+                    medium=[t for t in self.pending if t[1]==1]
+                    low=[t for t in self.pending if t[1]==0]
+                    if high and (not (medium or low) or self.high_streak<4):
+                        winner=high[0]
+                    elif medium and (not low or self.medium_streak<2):
+                        winner=medium[0]
+                    elif low:
+                        winner=low[0]
+                    else:
+                        winner=high[0]
                     return winner is ticket
                 await self.condition.wait_for(chosen)
                 self.pending.remove(ticket)
                 self.active=True
-                self.high_streak=self.high_streak+1 if urgent else 0
+                self.high_streak=self.high_streak+1 if priority>=2 else 0
+                if priority==1:self.medium_streak+=1
+                elif priority==0:self.medium_streak=0
             except BaseException:
                 if ticket in self.pending:self.pending.remove(ticket)
                 self.condition.notify_all()
@@ -135,7 +146,7 @@ def _operation(path,kwargs):
 @asynccontextmanager
 async def _local_slot():
     if config.FARM_REFRESH_SCALED:
-        async with _priority_limiter.slot(API_URGENT.get()):
+        async with _priority_limiter.slot(API_PRIORITY.get()):
             yield
     else:
         async with _limiter:
@@ -147,7 +158,7 @@ async def _request(method: str, path: str, **kwargs) -> httpx.Response:
     for attempt in range(1, config.API_MAX_RETRIES + 1):
         async with _local_slot():
             if config.SFL_SHARED_API_BUDGET:
-                async with budget(await db.get_pool(),"collector",_operation(path,kwargs),interval=config.API_MIN_INTERVAL_SEC) as meter:
+                async with budget(await db.get_pool(),"collector",_operation(path,kwargs),interval=config.API_MIN_INTERVAL_SEC,priority=API_PRIORITY.get()) as meter:
                     resp = await client.request(method,path,**kwargs)
                     meter.result(resp.status_code,resp.headers.get("Retry-After"))
             else:

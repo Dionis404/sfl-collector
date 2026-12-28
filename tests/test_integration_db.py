@@ -467,3 +467,23 @@ async def test_shared_api_budget_persisted_status_metrics_on_test_db(pool):
         assert response.status_code==200
         assert response.json()[0]["requests"]==1
         assert response.json()[0]["status"]==429
+
+
+async def test_shared_budget_priorities_across_connections(pool,monkeypatch):
+    import asyncio
+    from collector import shared_api_budget as gate
+    monkeypatch.setattr(gate,"MIN_INTERVAL",.01)
+    order=[]
+    async def request(name,priority):
+        async with gate.budget(pool,"collector",name,interval=.01,priority=priority) as meter:
+            order.append(name);meter.result(200)
+    async with pool.acquire() as blocker:
+        await blocker.execute("SELECT pg_advisory_lock($1)",gate.LOCK)
+        jobs=[asyncio.create_task(request("other",0)),asyncio.create_task(request("marketplaceActivity",1)),asyncio.create_task(request("farm_batch",2))]
+        for _ in range(50):
+            if await blocker.fetchval("SELECT count(*) FROM sfl_api_waiter")==3:break
+            await asyncio.sleep(.02)
+        assert await blocker.fetchval("SELECT count(*) FROM sfl_api_waiter")==3
+        await blocker.execute("SELECT pg_advisory_unlock($1)",gate.LOCK)
+        await asyncio.gather(*jobs)
+    assert order==["farm_batch","marketplaceActivity","other"]

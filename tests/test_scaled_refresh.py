@@ -16,7 +16,7 @@ async def test_priority_lane_and_bounded_background_starvation():
     release=asyncio.Event()
 
     async def occupy():
-        async with gate.slot(False):
+        async with gate.slot(0):
             entered.set()
             await release.wait()
 
@@ -26,13 +26,14 @@ async def test_priority_lane_and_bounded_background_starvation():
 
     first=asyncio.create_task(occupy())
     await entered.wait()
-    jobs=[asyncio.create_task(work("background",False))]
-    jobs += [asyncio.create_task(work(str(i),True)) for i in range(6)]
+    jobs=[asyncio.create_task(work("background",0)),asyncio.create_task(work("prices",1))]
+    jobs += [asyncio.create_task(work(str(i),2)) for i in range(6)]
     await asyncio.sleep(0)
     release.set()
     await asyncio.gather(first,*jobs)
     assert order[:4]==["0","1","2","3"]
-    assert order[4]=="background"
+    assert order[4]=="prices"
+    assert order.index("background")>order.index("prices")
 
 
 def test_adaptive_batch_and_retry_header():
