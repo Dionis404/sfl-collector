@@ -405,3 +405,65 @@ async def test_chapter16_dump_history_and_api(pool, monkeypatch):
 
         cur = (await c.get("/sfl/chapter/current")).json()
         assert cur["number"] in (15, 16) and cur["items"]
+
+
+async def test_scaled_queue_300_farms_lease_priority_and_partial_batches(pool,monkeypatch):
+    from collector.jobs import scaled_refresh
+    from collector.sfl_api import FarmBatchObservation
+    monkeypatch.setattr(scaled_refresh,"_sizer",scaled_refresh.BatchSizer(20,40))
+    monkeypatch.setattr(scaled_refresh,"_batch_paused_until",0.0)
+    await pool.execute("""
+        INSERT INTO farm_refresh_queue(farm_id,priority,created_at)
+        SELECT n, CASE WHEN n>240 THEN 2 ELSE 0 END, now()-interval '30 seconds'
+        FROM generate_series(1,300) AS n
+    """)
+    calls=[]
+    async def observe(ids):
+        calls.append(ids)
+        returned=ids[:20]  # synthetic 5.5MB cap equivalent
+        observed=datetime.now(timezone.utc)
+        data={fid:{"id":fid,"farm":{"inventory":{"Wood":fid}},
+                   "_collector":{"source":"community_batch","observedAt":observed.isoformat()}} for fid in returned}
+        rest=frozenset(ids[20:])
+        return FarmBatchObservation(observed,data,rest,rest)
+    async def single(fid):
+        calls.append([fid])
+        return {"id":fid,"farm":{"inventory":{"Wood":fid}},"updatedAt":1}
+    monkeypatch.setattr(sfl_api,"observe_farms_batch",observe)
+    monkeypatch.setattr(sfl_api,"get_farm",single)
+    # First lease should contain high priority IDs only.
+    leased=await scaled_refresh.claim(pool,20)
+    assert len(leased)==20 and all(c.farm_id>240 for c in leased)
+    second=await scaled_refresh.claim(pool,20)
+    assert not {c.farm_id for c in leased}&{c.farm_id for c in second}
+    # Crash/restart: simulate an expired lease. All claims remain durable.
+    await pool.execute("UPDATE farm_refresh_queue SET lease_until=now()-interval '1 second'")
+    for _ in range(40):
+        result=await scaled_refresh.run()
+        # Advance only synthetic queue delays instead of sleeping. Real
+        # limiter is NOT called in this test, so no SFL load.
+        if not result.get("queue_left",1):
+            break
+        await pool.execute("UPDATE farm_refresh_queue SET requested_at=now()-interval '1 second',created_at=LEAST(created_at,now()-interval '30 seconds')")
+    assert await pool.fetchval("SELECT count(*) FROM farm_refresh_queue")==0
+    assert await pool.fetchval("SELECT count(*) FROM farm_cache")==300
+    assert all(x>240 for x in calls[0])
+    assert len(calls)<=19, f"{len(calls)} calls"
+    assert await pool.fetchval("SELECT count(*) FROM farm_cache WHERE data->'_collector'->>'source'='community_batch'")>=295
+
+
+async def test_shared_api_budget_persisted_status_metrics_on_test_db(pool):
+    from collector.shared_api_budget import budget
+    # First request is safe on isolated DB; no actual network call.
+    async with budget(pool,"collector","farm_batch",interval=10) as meter:
+        meter.result(429,"42")
+    wait=await pool.fetchval("SELECT EXTRACT(EPOCH FROM next_at-clock_timestamp()) FROM sfl_api_budget WHERE scope='community'")
+    assert float(wait)>39
+    r=await pool.fetchrow("SELECT service,operation,status,requests FROM sfl_api_usage_minute")
+    assert tuple(r.values())==("collector","farm_batch",429,1)
+    from api.main import app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as client:
+        response=await client.get("/sfl/api-usage?hours=1")
+        assert response.status_code==200
+        assert response.json()[0]["requests"]==1
+        assert response.json()[0]["status"]==429

@@ -18,6 +18,7 @@ from collector.jobs import (
     item_checks,
     marketplace,
     nightly_dump,
+    scaled_refresh,
     tickets_leaderboard,
     top500_changes_archive,
     top_farms,
@@ -39,11 +40,32 @@ async def periodic(name: str, interval: float, func, *, initial_delay: float = 0
         await asyncio.sleep(interval)
 
 
+async def refresh_loop():
+    # Drain a backlog without an artificial 15-second sleep AFTER each
+    # request. Every actual request still passes through the rate limiter.
+    await asyncio.sleep(15)
+    while True:
+        try:
+            token=sfl_api.API_URGENT.set(config.FARM_REFRESH_SCALED)
+            try:
+                result=await (scaled_refresh.run() if config.FARM_REFRESH_SCALED else farm_refresh.run())
+            finally:
+                sfl_api.API_URGENT.reset(token)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("farm_refresh failed")
+            result={}
+        await asyncio.sleep(1 if config.FARM_REFRESH_SCALED and result.get("due_left",0)>0 else config.FARM_REFRESH_POLL_SEC)
+
+
 async def main() -> None:
     logging.basicConfig(
         level=config.LOG_LEVEL,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if config.FARM_REFRESH_SCALED and not config.SFL_SHARED_API_BUDGET:
+        raise RuntimeError("Scaled refresh requires the shared SFL budget")
     await db.get_pool()
 
     tasks = []
@@ -70,7 +92,7 @@ async def main() -> None:
         tasks.append(periodic("auctions_list", config.AUCTIONS_LIST_INTERVAL_SEC, auctions.sync_list, initial_delay=90))
         tasks.append(periodic("auction_results", config.AUCTIONS_RESULTS_POLL_SEC, auctions.sync_results, initial_delay=100))
     if config.FARM_REFRESH_ENABLED:
-        tasks.append(periodic("farm_refresh", config.FARM_REFRESH_POLL_SEC, farm_refresh.run, initial_delay=15))
+        tasks.append(refresh_loop())
 
     if not tasks:
         log.warning("Все циклы выключены в настройках — нечего делать")

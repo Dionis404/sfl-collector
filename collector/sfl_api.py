@@ -12,12 +12,15 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
 
-from collector import config
+from collector import config, db
+from collector.shared_api_budget import budget, retry_after_seconds
 
 log = logging.getLogger(__name__)
 
@@ -42,11 +45,60 @@ class RateLimiter:
         self._lock.release()
 
 
+# A small local priority lane: every fourth urgent acquisition allows one
+# background waiter, preventing long history jobs from starving.
+API_URGENT: ContextVar[bool] = ContextVar("sfl_api_urgent",default=False)
+
+
+class PriorityRateLimiter:
+    def __init__(self,min_interval):
+        self.interval=min_interval
+        self.condition=asyncio.Condition()
+        self.pending=[]
+        self.active=False
+        self.high_streak=0
+        self.next_at=0.0
+
+    def defer(self,seconds):
+        self.next_at=max(self.next_at,time.monotonic()+seconds)
+
+    @asynccontextmanager
+    async def slot(self,urgent):
+        ticket=(object(),urgent)
+        async with self.condition:
+            self.pending.append(ticket)
+            try:
+                def chosen():
+                    if self.active:return False
+                    high=[t for t in self.pending if t[1]]
+                    low=[t for t in self.pending if not t[1]]
+                    winner=(low[0] if low and (not high or self.high_streak>=4) else high[0] if high else low[0])
+                    return winner is ticket
+                await self.condition.wait_for(chosen)
+                self.pending.remove(ticket)
+                self.active=True
+                self.high_streak=self.high_streak+1 if urgent else 0
+            except BaseException:
+                if ticket in self.pending:self.pending.remove(ticket)
+                self.condition.notify_all()
+                raise
+        try:
+            wait=self.next_at-time.monotonic()
+            if wait>0:await asyncio.sleep(wait)
+            yield
+        finally:
+            async with self.condition:
+                self.defer(self.interval)
+                self.active=False
+                self.condition.notify_all()
+
+
 class SflApiError(Exception):
     pass
 
 
 _limiter = RateLimiter(config.API_MIN_INTERVAL_SEC)
+_priority_limiter = PriorityRateLimiter(config.API_MIN_INTERVAL_SEC)
 _client: httpx.AsyncClient | None = None
 
 
@@ -71,16 +123,42 @@ async def close() -> None:
         _client = None
 
 
+def _operation(path,kwargs):
+    if path.startswith("/community/farms/"):return "farm_single"
+    if path=="/community/getFarms":return "farm_batch"
+    if path=="/community/data":
+        key=kwargs.get("params",{}).get("type")
+        return key if key in {"marketplaceActivity","ticketLeaderboard","auctions","auctionResults","nightlyDump","discordAnnouncements","tradeable","pets","raffles","raffleResults","marksLeaderboard","statsLeaderboard","marketplaceProfile"} else "data_other"
+    return "community_other"
+
+
+@asynccontextmanager
+async def _local_slot():
+    if config.FARM_REFRESH_SCALED:
+        async with _priority_limiter.slot(API_URGENT.get()):
+            yield
+    else:
+        async with _limiter:
+            yield
+
+
 async def _request(method: str, path: str, **kwargs) -> httpx.Response:
     client = _get_client()
     for attempt in range(1, config.API_MAX_RETRIES + 1):
-        async with _limiter:
-            resp = await client.request(method, path, **kwargs)
+        async with _local_slot():
+            if config.SFL_SHARED_API_BUDGET:
+                async with budget(await db.get_pool(),"collector",_operation(path,kwargs),interval=config.API_MIN_INTERVAL_SEC) as meter:
+                    resp = await client.request(method,path,**kwargs)
+                    meter.result(resp.status_code,resp.headers.get("Retry-After"))
+            else:
+                resp = await client.request(method, path, **kwargs)
+            if resp.status_code==429 and config.FARM_REFRESH_SCALED:
+                _priority_limiter.defer(retry_after_seconds(resp.headers.get("Retry-After"),config.API_RETRY_BASE_SEC*attempt))
         if resp.status_code != 429:
             return resp
-        wait = config.API_RETRY_BASE_SEC * attempt
+        wait = retry_after_seconds(resp.headers.get("Retry-After"),config.API_RETRY_BASE_SEC*attempt)
         log.warning("429 от SFL API (%s %s), попытка %s/%s, ждём %.0f с",
-                    method, path, attempt, config.API_MAX_RETRIES, wait)
+                    method, _operation(path,kwargs), attempt, config.API_MAX_RETRIES, wait)
         await asyncio.sleep(wait)
     return resp
 
@@ -187,7 +265,12 @@ async def get_farms(ids: list[int], *, fallback_single: bool = True) -> dict[int
             await fetch(ids[i:i + 100])
         return result
     except httpx.HTTPStatusError as e:
-        if not fallback_single:
+        if not fallback_single or (config.FARM_REFRESH_SCALED and e.response.status_code not in {400,404,405,410,413,422,501}):
+            raise
+        if config.FARM_REFRESH_SCALED:
+            # A deprecated route outage must not saturate the shared budget
+            # with 100–500 background requests. Nightly data remains usable.
+            log.warning("legacy getFarms unavailable; background scan deferred (%s)",e.response.status_code)
             raise
         log.warning("getFarms недоступен (%s) — перехожу на запросы по одной ферме", e.response.status_code)
 

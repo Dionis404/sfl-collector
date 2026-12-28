@@ -61,6 +61,19 @@ async def status():
     ))
 
 
+@app.get("/sfl/api-usage")
+async def api_usage(hours: int = Query(1, ge=1, le=168)):
+    pool=await db.get_pool()
+    return rows(await pool.fetch("""
+        SELECT service,operation,status,sum(requests)::bigint AS requests,
+               round(sum(elapsed_ms)::numeric/NULLIF(sum(requests),0),1) AS avg_elapsed_ms,
+               round(sum(waited_ms)::numeric/NULLIF(sum(requests),0),1) AS avg_waited_ms
+        FROM sfl_api_usage_minute
+        WHERE minute>=now()-make_interval(hours=>$1)
+        GROUP BY service,operation,status ORDER BY requests DESC
+    """,hours))
+
+
 # --- Торговец в пещере ---
 
 @app.get("/sfl/merchant/current")
@@ -698,12 +711,23 @@ def _farm_known_missing(farm_id: int) -> bool:
     return True
 
 
-async def _enqueue_farm(pool, farm_id: int) -> None:
+async def _enqueue_farm(pool, farm_id: int, priority=0) -> bool:
+    if config.FARM_REFRESH_SCALED:
+        result=await pool.fetchval("""
+            INSERT INTO farm_refresh_queue(farm_id,priority)
+            SELECT $1::bigint,$2::smallint
+            WHERE (SELECT count(*) FROM farm_refresh_queue)<400
+               OR EXISTS(SELECT 1 FROM farm_refresh_queue WHERE farm_id=$1)
+            ON CONFLICT(farm_id) DO UPDATE SET priority=GREATEST(farm_refresh_queue.priority,EXCLUDED.priority)
+            RETURNING farm_id
+        """,farm_id,priority)
+        return result is not None
     await pool.execute(
         "INSERT INTO farm_refresh_queue (farm_id) VALUES ($1)"
         " ON CONFLICT (farm_id) DO NOTHING",
         farm_id,
     )
+    return True
 
 
 async def _get_farm_row(pool, farm_id: int):
@@ -731,7 +755,8 @@ async def get_farm(farm_id: FarmId):
     if row is None or row["data"] is None:
         if _farm_known_missing(farm_id):
             return None
-        await _enqueue_farm(pool, farm_id)
+        if not await _enqueue_farm(pool, farm_id):
+            return None
         # Первое обращение: ждём worker несколько секунд, отдадим сразу, если успеет.
         deadline = time.monotonic() + FARM_WAIT_SEC
         while time.monotonic() < deadline:
@@ -798,7 +823,8 @@ async def force_refresh_farm(farm_id: FarmId):
             return {"status": "fresh"}
     if _farm_known_missing(farm_id):
         return {"status": "skipped"}
-    await _enqueue_farm(pool, farm_id)
+    if not await _enqueue_farm(pool, farm_id,priority=1):
+        return {"status":"limited"}
     return {"status": "refreshing"}
 
 

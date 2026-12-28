@@ -1,0 +1,34 @@
+name: Scaled collector isolated tests
+on:
+  push:
+    branches: ['feature/batched-farm-refresh']
+  pull_request:
+    branches: ['feature/batched-farm-refresh']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: goblin
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: sfl_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U goblin"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+        env:
+          COLLECTOR_TEST_DB: "127.0.0.1:5432:sfl_test:goblin:test"
+      - name: Model sustained mixed activity and background jobs
+        run: PYTHONPATH=. python scripts/simulate_farm_capacity.py

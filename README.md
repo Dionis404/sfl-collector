@@ -290,3 +290,57 @@ uvicorn api.main:app --port 8000          # API для сайта
 каким способом конкретная ферма получила предмет. Без списка блок не показывается.
 После изменения списка перезапусти collector и sfl-api; новым предметам нужен
 следующий ночной снимок. Существующий API статистики по Стелле и мутантам не меняется.
+
+### Scaled refresh preview (200–300 subscriptions)
+
+This feature branch is **not deployed**. The production collector and public
+notification gate are unchanged. Test only with an isolated database and a
+mock API; do not generate 300 real SFL requests to benchmark it.
+
+The preview coordinates two existing services with the same conservative
+10-second-after-response budget. Enable **together** (after applying migration
+011 in the collector's test DB and migration 018 in the bot's test DB):
+
+- collector and internal sfl-api: `FARM_REFRESH_SCALED=true`;
+- collector and bot: `SFL_SHARED_API_BUDGET=true`;
+- bot: `SFL_SCALED_NOTIFICATIONS=true`.
+
+Defaults are all false. Do not mix a scaled limiter with an old process that
+contacts the game independently. The batch endpoint is deprecated, so leave
+the feature in the isolated preview until its real response-size distribution
+has been measured with a small authorized pilot.
+
+Queue: unique farm ID, stable enqueue age, priorities (urgent 2, normal 1,
+idle 0), 5-minute recoverable leases, guarded commits, retry backoff. Age
+promotion after two minutes prevents starvation. One worker drains ready
+batches without a second 15-second sleep; coalesces small groups up to 10
+seconds urgent/25 seconds normal. Starts at 20 IDs, grows cautiously up to 40,
+shrinks on partial responses, re-batches skipped IDs, and eventually verifies
+unresolved IDs with a bounded individual GET. API outages never trigger a
+100–500-call background fallback. Official 429 Retry-After is respected across
+both processes. All calls still use the same documented limit.
+
+Bot: 100 due subscribers per pass, bounded concurrency 3, 50 new admissions
+per pass, queue cap 400, stable projected timer cache, 2-minute urgent checks,
+5-minute active discovery, 10-minute idle discovery. In queue pressure,
+nonurgent checks stretch to 7/15 or 10/20 minutes, never the urgent tier.
+Old snapshots only determine *when to refresh*, never authorize stale
+notifications. Quiet hours and all public/pilot access guards are preserved.
+
+Telemetry: internal `GET /sfl/api-usage?hours=1` returns request counts by
+service/normalized operation/status and average API/wait time, with 1–168
+hour windows. No credentials, farm IDs or raw URLs. Existing `/sfl/status`
+also exposes batch-returned, skipped and queue-depth counters.
+
+Capacity model: `PYTHONPATH=. python scripts/simulate_farm_capacity.py` assumes
+a 1.5 s response + 10 s gap, 40 background requests/hour, and mixed activity
+20% urgent, 60% active, 20% idle. It is not a live benchmark. At 300 farms,
+a synthetic 20-ID payload cap produces 272 total calls/h, P95 urgent queue
+wait 22.5 s, and zero remaining due requests in the modeled hour. At a 12-ID
+cap, adaptive pressure yields 311 calls/h, P95 urgent wait 52.5 s, and zero
+remaining due requests. All 300 urgent together saturates the modeled budget
+(P95 wait 87 s, 80 pending at hour-end); a universal two-minute guarantee
+requires larger actual batches or a higher official quota.
+The isolated PostgreSQL CI test enqueues and drains 300 unique synthetic
+farms, forces partial batch results and lease expiry, and checks saved
+provenance and request counts.

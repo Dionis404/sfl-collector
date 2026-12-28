@@ -95,6 +95,10 @@ FARM_REFRESH_BATCH = int(os.environ.get("FARM_REFRESH_BATCH", "5"))
 # Experimental legacy target-ID batching. OFF until bot provenance support
 # and a controlled rollout are verified. No change to the shared API limiter.
 FARM_REFRESH_USE_BATCH = _bool("FARM_REFRESH_USE_BATCH", False)
+# Scaled queue stays off until both services are deployed together in a test environment.
+FARM_REFRESH_SCALED = _bool("FARM_REFRESH_SCALED", False)
+FARM_REFRESH_BATCH_MAX = max(2,min(100,int(os.environ.get("FARM_REFRESH_BATCH_MAX","40"))))
+SFL_SHARED_API_BUDGET = _bool("SFL_SHARED_API_BUDGET", False)
 FARM_REFRESH_BATCH_SIZE = max(2, min(100, int(os.environ.get("FARM_REFRESH_BATCH_SIZE", "20"))))
 FARM_REFRESH_SINGLE_FALLBACK_MAX = max(1, min(10, int(os.environ.get("FARM_REFRESH_SINGLE_FALLBACK_MAX", "2"))))
 
