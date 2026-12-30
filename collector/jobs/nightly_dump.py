@@ -24,7 +24,7 @@ import asyncpg
 from collector import config, db, game_data, sfl_api
 from collector.jobs.item_checks import save_check
 from collector.parsers.chapter_items import ChapterItemStats, parse_watch_items, top_profile
-from collector.parsers.deliveries import DeliveryStats
+from collector.parsers.deliveries import DeliveryStats, DeliveryVariants
 from collector.parsers.items import SUPPORTED_TYPES, find_owners
 from collector.runs import latest_top, tracked_run
 
@@ -95,6 +95,7 @@ async def run(force: bool = False) -> dict:
             farmer_ids = {r["farm_id"] for r in await pool.fetch("SELECT farm_id FROM farmers")}
 
         delivery_stats = DeliveryStats()
+        delivery_variants = DeliveryVariants()
         item_stats = ChapterItemStats(game_data.chapter_snapshot_items(chapter) if chapter else [])
         top_farms: dict[int, dict] = {}
         profiles: dict[int, dict] = {}
@@ -116,6 +117,7 @@ async def run(force: bool = False) -> dict:
                 farmer_farms[fid] = {"id": fid, "farm": farm}
             if not line.get("isBlacklisted"):
                 delivery_stats.add_farm(farm)
+                delivery_variants.add_farm(farm)
                 item_stats.add_farm(farm, in_top=in_top)
             if in_top:
                 top_farms[fid] = {"wardrobe": farm.get("wardrobe") or {}, "inventory": farm.get("inventory") or {}}
@@ -133,6 +135,21 @@ async def run(force: bool = False) -> dict:
                 [(dump_day, r["npc"], r["reward_type"], r["item"], r["orders"],
                   r["avg_reward"], r["min_reward"], r["max_reward"]) for r in rows],
             )
+
+        # Exact baskets are saved using the already-read dump. Do not invent
+        # a market observation timestamp if the manifest did not supply it.
+        if dumped_at is not None:
+            variants = delivery_variants.rows()
+            async with pool.acquire() as con, con.transaction():
+                await con.execute("DELETE FROM delivery_order_variants_daily WHERE dump_date=$1", dump_day)
+                await con.executemany(
+                    """INSERT INTO delivery_order_variants_daily
+                       (dump_date,observed_at,npc,reward_type,basket_key,items,orders,avg_reward,min_reward,max_reward)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
+                    [(dump_day,dumped_at,r["npc"],r["reward_type"],r["basket_key"],r["items"],r["orders"],r["avg_reward"],r["min_reward"],r["max_reward"])
+                     for r in variants],
+                )
+            stats["delivery_variants"] = len(variants)
 
         # Статы всех активных ферм -> farm_stats_daily (храним только последний дамп).
         async with pool.acquire() as con, con.transaction():

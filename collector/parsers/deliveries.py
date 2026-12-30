@@ -147,3 +147,50 @@ class DeliveryStats:
             }
             for (npc, kind, item), (n, total, mn, mx) in sorted(self._acc.items())
         ]
+
+
+class DeliveryVariants:
+    """Exact baskets of open cash/Flower orders in the nightly observation.
+
+    Aggregates anonymously, independently of the older name-only stats;
+    repeated identical orders contribute observations, not completed sales.
+    """
+
+    def __init__(self) -> None:
+        self._acc: dict[tuple[str, str, tuple], list[float]] = {}
+
+    def add_farm(self, farm: dict) -> None:
+        from math import isfinite
+        for order in farm_orders(farm):
+            if not isinstance(order, dict) or not is_open(order):
+                continue
+            npc, items = order.get("from"), order.get("items")
+            reward = order.get("reward") or {}
+            if not isinstance(npc, str) or not npc or len(npc) > 100 or not isinstance(items, dict) or not 1 <= len(items) <= 30 or not isinstance(reward, dict):
+                continue
+            coins, flower = _num(reward.get("coins")), _num(reward.get("sfl", reward.get("flower")))
+            if (coins > 0) == (flower > 0) or not isfinite(coins) or not isfinite(flower) or min(coins, flower) < 0:
+                continue
+            key_items = items_key(items)
+            if any(not isinstance(n, str) or not n or len(n)>100 or not isfinite(q) or not 0 < q <= 1e8 for n, q in key_items):
+                continue
+            kind, amount = ("flower", flower) if flower > 0 else ("coins", coins)
+            key = (npc, kind, key_items)
+            acc = self._acc.get(key)
+            if acc is None:
+                self._acc[key] = [1, amount, amount, amount]
+            else:
+                acc[0] += 1
+                acc[1] += amount
+                acc[2] = min(acc[2], amount)
+                acc[3] = max(acc[3], amount)
+
+    def rows(self) -> list[dict]:
+        import hashlib
+        import json
+        return [
+            {"npc": npc, "reward_type": kind, "items": dict(items),
+             "basket_key": hashlib.sha256(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(),
+             "orders": int(n), "avg_reward": total / n, "min_reward": mn, "max_reward": mx}
+            for (npc, kind, items), (n, total, mn, mx) in sorted(self._acc.items())
+        ]
