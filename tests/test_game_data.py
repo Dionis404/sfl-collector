@@ -64,4 +64,8 @@ def test_chapters():
     assert {"Manatee", "Betta", "Macropinna"} <= set(mutants)
     store = {i["name"]: i for i in items if i["source"] == "megastore"}
     assert store["Duende Hat"]["type"] == "wearable" and store["Duende Hat"]["tier"] == "basic"
-    assert store["Mining Drill"]["type"] == "collectible"
+    # Cave Dwellers store at game tag v3.2.3-nye, types/megastore.ts.
+    assert store["Double Bed"]["type"] == "collectible"
+    assert store["Pot of Luck"]["type"] == "collectible"
+    assert "Mining Drill" not in store
+    assert len(store) == 15

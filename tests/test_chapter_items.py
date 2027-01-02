@@ -15,7 +15,7 @@ def test_item_amount_by_type():
 def test_chapter_item_stats_all_and_top():
     items = game_data.chapter_items(game_data.chapter_by_name("Cave Dwellers"))
     stats = ChapterItemStats(items)
-    stats.add_farm({"inventory": {"Mushroom Chicken": 1}, "wardrobe": {"Duende Hat": 1}}, in_top=True)
+    stats.add_farm({"inventory": {"Mushroom Chicken": 1, "Double Bed": 1, "Pot of Luck": 2}, "wardrobe": {"Duende Hat": 1}}, in_top=True)
     stats.add_farm({"inventory": {"Mushroom Chicken": 3}}, in_top=False)
     stats.add_farm({}, in_top=False)
     rows = {r["name"]: r for r in stats.rows()}
@@ -24,6 +24,8 @@ def test_chapter_item_stats_all_and_top():
     assert chick["source"] == "mutant" and chick["kind"] == "chicken"
     hat = rows["Duende Hat"]
     assert (hat["holders"], hat["top_holders"], hat["source"], hat["tier"]) == (1, 1, "megastore", "basic")
+    assert (rows["Double Bed"]["total"], rows["Pot of Luck"]["total"]) == (1, 2)
+    assert rows["Double Bed"]["source"] == rows["Pot of Luck"]["source"] == "megastore"
     assert rows["Betta"]["holders"] == 0  # ни у кого нет — строка всё равно есть
 
 

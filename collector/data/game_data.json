@@ -1199,12 +1199,17 @@
      "tier": "basic"
     },
     {
+     "name": "Double Bed",
+     "type": "collectible",
+     "tier": "basic"
+    },
+    {
      "name": "Duende Monument",
      "type": "collectible",
      "tier": "basic"
     },
     {
-     "name": "Mining Drill",
+     "name": "Pot of Luck",
      "type": "collectible",
      "tier": "basic"
     }
