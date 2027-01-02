@@ -46,12 +46,17 @@ def test_top_profile_level_and_watched():
     assert (p0["ascension"], p0["level"], p0["rank"], p0["watched_items"]) == (0, 7, None, {})
 
 
-def test_shipped_watchlist_tracks_cave_dwellers_mutants_and_fish_trap():
+def test_shipped_watchlist_tracks_cave_dwellers_mutants_fish_trap_and_pot_of_luck():
     chapter = game_data.chapter_by_name("Cave Dwellers")
     watch = game_data.chapter_watchlist(chapter["name"])
-    assert len(watch) == 8
+    assert len(watch) == 9
     expected = {(item["name"], item["type"]) for item in chapter["mutants"]}
-    assert {(item["name"], item["type"]) for item in watch} == expected | {("Fish Trap", "wearable")}
+    assert {(item["name"], item["type"]) for item in watch} == expected | {("Fish Trap", "wearable"), ("Pot of Luck", "collectible")}
+    stats = ChapterItemStats(game_data.chapter_snapshot_items(chapter))
+    stats.add_farm({"inventory": {"Pot of Luck": 2}}, in_top=True)
+    stats.add_farm({"wardrobe": {"Pot of Luck": 3}}, in_top=False)
+    pot = next(r for r in stats.rows() if r["name"] == "Pot of Luck")
+    assert (pot["holders"], pot["total"], pot["top_total"]) == (1, 2, 2)
 
 
 def test_chapter_watchlist_tracks_chest_without_adding_all_mutants_to_public_list(monkeypatch):

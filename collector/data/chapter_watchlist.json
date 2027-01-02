@@ -39,6 +39,11 @@
       "name": "Fish Trap",
       "type": "wearable",
       "origin": "Luxury Chest"
+    },
+    {
+      "name": "Pot of Luck",
+      "type": "collectible",
+      "origin": "Магазин Стеллы"
     }
   ]
 }
